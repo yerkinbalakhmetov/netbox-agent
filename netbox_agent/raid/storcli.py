@@ -28,7 +28,9 @@ def storecli(sub_command):
 
     controllers = dict(
         [
-            (c["Command Status"]["Controller"], c["Response Data"])
+            # "Success" without "Response Data" happens when the query matches
+            # nothing (e.g. no drives behind the controller): treat as empty.
+            (c["Command Status"]["Controller"], c.get("Response Data", {}))
             for c in data["Controllers"]
             if c["Command Status"]["Status"] == "Success"
         ]
@@ -64,7 +66,7 @@ class StorcliController(RaidController):
         pds = {}
         cmd = "/c{}/eall/sall show all".format(self.controller_index)
         controllers = storecli(cmd)
-        pd_info = controllers[self.controller_index]
+        pd_info = controllers.get(self.controller_index, {})
         pd_re = re.compile(r"^Drive (/c\d+/e\d+/s\d+)$")
 
         for section, attrs in pd_info.items():
@@ -99,7 +101,7 @@ class StorcliController(RaidController):
         vds = {}
         cmd = "/c{}/vall show all".format(self.controller_index)
         controllers = storecli(cmd)
-        vd_info = controllers[self.controller_index]
+        vd_info = controllers.get(self.controller_index, {})
         mount_points = get_mount_points()
 
         for vd_identifier, vd_attrs in vd_info.items():
