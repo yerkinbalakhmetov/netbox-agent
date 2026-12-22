@@ -117,7 +117,42 @@ class LSHW:
                 cards[key]["ports"].append(iface["name"])
         self.interfaces = [cards[key] for key in order]
 
+    def find_nvme_disks(self):
+        # lshw lists an NVMe drive as a controller with two children
+        # (ng0n1 / nvme0n1) that carry no model and no serial, so they are
+        # taken from the block devices instead. Called once per controller,
+        # the drives are only collected the first time.
+        if getattr(self, "_nvme_scanned", False):
+            return
+        self._nvme_scanned = True
+        try:
+            out = subprocess.check_output(
+                ["lsblk", "-dnb", "-J", "-o", "NAME,MODEL,SERIAL,SIZE,TRAN,REV"],
+                encoding="utf8",
+            )
+            devices = json.loads(out).get("blockdevices", [])
+        except Exception:
+            logging.error("Failed to list NVMe drives with lsblk")
+            return
+        for dev in devices:
+            if dev.get("tran") != "nvme":
+                continue
+            self.disks.append(
+                {
+                    "logicalname": "/dev/{}".format(dev["name"]),
+                    "product": (dev.get("model") or "").strip() or None,
+                    "serial": (dev.get("serial") or "").strip() or None,
+                    "version": (dev.get("rev") or "").strip() or None,
+                    "size": int(dev["size"]) if dev.get("size") else None,
+                    "description": "NVME",
+                    "type": "NVME",
+                }
+            )
+
     def find_storage(self, obj):
+        if "nvme" in obj.get("configuration", {}).get("driver", ""):
+            self.find_nvme_disks()
+            return
         if "children" in obj:
             for device in obj["children"]:
                 self.disks.append(
@@ -131,7 +166,7 @@ class LSHW:
                         "type": device.get("description"),
                     }
                 )
-        elif "driver" in obj["configuration"] and "nvme" in obj["configuration"]["driver"]:
+        elif "driver" in obj.get("configuration", {}) and "nvme" in obj["configuration"]["driver"]:
             if not is_tool("nvme"):
                 logging.error("nvme-cli >= 1.0 does not seem to be installed")
                 return

@@ -71,6 +71,8 @@ def get_vendor(name):
         "MD": "Toshiba",
         "MG": "Toshiba",
         "WD": "WDC",
+        "WUH": "WDC",
+        "WUS": "WDC",
     }
     for key, value in vendors.items():
         if name.upper().startswith(key):
