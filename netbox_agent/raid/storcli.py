@@ -8,6 +8,13 @@ import re
 import os
 
 
+# What storcli says (with Status "Success" and no Response Data) when there is
+# simply nothing to list, e.g. "No drive found!", "No VD's have been configured."
+EMPTY_REPLY = re.compile(
+    r"^no (drive|vd|virtual drive|enclosure|configuration)", re.IGNORECASE
+)
+
+
 class StorcliControllerError(Exception):
     pass
 
@@ -33,7 +40,7 @@ def storecli(sub_command):
             continue
         if "Response Data" in c:
             controllers[status["Controller"]] = c["Response Data"]
-        elif "no drive found" in str(status.get("Description", "")).lower():
+        elif EMPTY_REPLY.match(str(status.get("Description", "")).strip()):
             # e.g. a MegaRAID in HBA mode with nothing behind it: really empty
             controllers[status["Controller"]] = {}
         else:
