@@ -2,7 +2,6 @@ from netbox_agent.config import config
 from netbox_agent.config import netbox_instance as nb
 from netbox_agent.lshw import LSHW
 from netbox_agent.misc import get_vendor, is_tool
-from netbox_agent import redfish
 from netbox_agent.raid.hp import HPRaid
 from netbox_agent.raid.omreport import OmreportRaid
 from netbox_agent.raid.storcli import StorcliRaid
@@ -391,21 +390,6 @@ class Inventory:
                 d["Vendor"] = get_vendor(disk["product"])
             disks.append(d)
 
-        # Drives only the BMC knows about (e.g. M.2 behind a hardware RAID1).
-        # Appended last so a drive the OS sees keeps its OS-side record.
-        self.redfish_failed = False
-        if redfish.enabled():
-            try:
-                bmc_disks = redfish.get_drives()
-            except redfish.RedfishError as e:
-                logging.warning("Redfish unavailable, keeping disks as they are: %s", e)
-                self.redfish_failed = True
-            else:
-                if bmc_disks:
-                    # the RAID1 volume is now described by its member drives
-                    disks = [d for d in disks if "raid vd" not in str(d.get("Model", "")).lower()]
-                disks.extend(bmc_disks)
-
         # remove duplicate serials
         seen = set()
         uniq = [x for x in disks if x["SN"] not in seen and not seen.add(x["SN"])]
@@ -486,12 +470,7 @@ class Inventory:
 
         # delete disks that are in netbox but not locally
         # use the serial_number has the comparison element
-        if getattr(self, "redfish_failed", False):
-            # the BMC-only drives are missing from this run, don't delete them
-            nb_disks_to_check = []
-        else:
-            nb_disks_to_check = nb_disks
-        for nb_disk in nb_disks_to_check:
+        for nb_disk in nb_disks:
             if nb_disk.serial not in disk_serials or config.force_disk_refresh:
                 logging.info(
                     "Deleting unknown locally Disk {serial}".format(
