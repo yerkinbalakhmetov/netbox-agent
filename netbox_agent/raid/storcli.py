@@ -26,15 +26,22 @@ def storecli(sub_command):
     stdout = stdout.decode("utf-8")
     data = json.loads(stdout)
 
-    controllers = dict(
-        [
-            # "Success" without "Response Data" happens when the query matches
-            # nothing (e.g. no drives behind the controller): treat as empty.
-            (c["Command Status"]["Controller"], c.get("Response Data", {}))
-            for c in data["Controllers"]
-            if c["Command Status"]["Status"] == "Success"
-        ]
-    )
+    controllers = {}
+    for c in data["Controllers"]:
+        status = c["Command Status"]
+        if status["Status"] != "Success":
+            continue
+        if "Response Data" in c:
+            controllers[status["Controller"]] = c["Response Data"]
+        elif "no drive found" in str(status.get("Description", "")).lower():
+            # e.g. a MegaRAID in HBA mode with nothing behind it: really empty
+            controllers[status["Controller"]] = {}
+        else:
+            # Success without data and without a known reason: do not treat
+            # it as "no disks", that would delete them from NetBox
+            raise StorcliControllerError(
+                "Unexpected reply to '{}': {}".format(" ".join(command), status)
+            )
     if not controllers:
         logging.error("Failed to execute command '{}'. Ignoring data.".format(" ".join(command)))
         return {}

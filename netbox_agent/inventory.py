@@ -3,6 +3,7 @@ from netbox_agent.config import netbox_instance as nb
 from netbox_agent.lshw import LSHW
 from netbox_agent.misc import get_vendor, is_tool
 from netbox_agent.raid.hp import HPRaid
+from netbox_agent.raid.marvell import MarvellRaid
 from netbox_agent.raid.omreport import OmreportRaid
 from netbox_agent.raid.storcli import StorcliRaid
 import traceback
@@ -237,17 +238,20 @@ class Inventory:
         if is_tool("ssacli"):
             raid_class = HPRaid
 
-        if not raid_class:
+        # A Marvell RAID (H3C RAID-MARVELL-M.2) can sit next to any of the
+        # above, so it is queried in addition, not instead.
+        raids = [raid_class()] if raid_class else []
+        if is_tool("mvcli"):
+            raids.append(MarvellRaid())
+        if not raids:
             return []
 
-        self.raid = raid_class()
+        self.raid = raids[0]
+        controllers = [c for raid in raids for c in raid.get_controllers()]
 
         if filter_cards and config.expansion_as_device and self.server.own_expansion_slot():
-            return [
-                c for c in self.raid.get_controllers() if c.is_external() is self.update_expansion
-            ]
-        else:
-            return self.raid.get_controllers()
+            return [c for c in controllers if c.is_external() is self.update_expansion]
+        return controllers
 
     def create_netbox_raid_card(self, raid_card):
         manufacturer = self.find_or_create_manufacturer(raid_card.get_manufacturer())
@@ -366,8 +370,13 @@ class Inventory:
             if d.get("custom_fields", {}).get("vd_device")
         ]
 
+        marvell_members = any(d.get("_src") == "MarvellController" for d in disks)
+
         for disk in self.lshw.get_hw_linux("storage"):
             if self.is_virtual_disk(disk, raid_devices):
+                continue
+            # the Marvell RAID1 volume is now described by its member drives
+            if marvell_members and "raid vd" in str(disk.get("product", "")).lower():
                 continue
             # JBOD / pass-through drive behind a RAID controller: the OS sees
             # it directly, but storcli already reported it with slot & parent.
