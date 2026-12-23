@@ -127,6 +127,18 @@ def get_config():
         help="What property to use as NIC identifier",
     )
     p.add_argument(
+        "--redfish.host",
+        default=None,
+        help="BMC address for Redfish, defaults to the IPMI address of this host",
+    )
+    p.add_argument("--redfish.user", default=None, help="Redfish user (read-only is enough)")
+    p.add_argument("--redfish.password", default=None, help="Redfish password")
+    p.add_argument(
+        "--redfish.ssl_verify",
+        default=False,
+        help="Verify the BMC certificate (they are usually self-signed)",
+    )
+    p.add_argument(
         "--network.primary_ip",
         default=None,
         help="Management IPv4 to set as the device's primary IP in netbox",
