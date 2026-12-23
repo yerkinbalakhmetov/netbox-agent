@@ -12,6 +12,7 @@ import logging
 import re
 import subprocess
 
+from netbox_agent.fru import card_serial
 from netbox_agent.misc import get_vendor
 from netbox_agent.raid.base import Raid, RaidController
 
@@ -71,17 +72,31 @@ class MarvellController(RaidController):
     def get_manufacturer(self):
         return "Marvell"
 
-    def get_serial_number(self):
-        # mvcli does not report the card's own serial; the PCI address is
-        # stable for the slot and unique within the server.
-        for key in ("Serial", "Serial number", "Serial Number"):
-            if self.hba.get(key):
-                return self.hba[key]
+    def _pci_address(self):
         out = subprocess.getoutput("lspci -D -d 1b4b: 2>/dev/null")
         for line in out.splitlines():
             if "raid" in line.lower() or "sata" in line.lower():
-                return "PCI {}".format(line.split()[0])
-        return "unknown"
+                return line.split()[0]
+        return None
+
+    def get_serial_number(self):
+        # mvcli does not report the card's own serial. The BMC has it in the
+        # FRU record of the card's PCIe slot; a stand-in like the PCI address
+        # would hide a replaced card, so it is only used (with a warning)
+        # when the real serial cannot be found.
+        if getattr(self, "_serial", None):
+            return self._serial
+        for key in ("Serial", "Serial number", "Serial Number"):
+            if self.hba.get(key):
+                self._serial = self.hba[key]
+                return self._serial
+        address = self._pci_address()
+        serial = card_serial(address) if address else None
+        if not serial:
+            logging.warning("Serial of the Marvell RAID card is unknown, using its PCI address")
+            serial = "PCI {}".format(address)
+        self._serial = serial
+        return serial
 
     def get_firmware_version(self):
         for key, value in self.hba.items():
