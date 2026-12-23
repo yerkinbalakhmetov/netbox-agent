@@ -151,8 +151,18 @@ class LSHW:
 
     def find_storage(self, obj):
         if "nvme" in obj.get("configuration", {}).get("driver", ""):
-            self.find_nvme_disks()
-            return
+            # Keep the original paths wherever they work: lshw children that
+            # carry model and serial, or `nvme list` when there are no
+            # children. Only when lshw lists the drive without model/serial
+            # (seen on H3C) take it from the block devices instead.
+            children = obj.get("children") or []
+            if children:
+                original_works = all(c.get("product") and c.get("serial") for c in children)
+            else:
+                original_works = is_tool("nvme")
+            if not original_works:
+                self.find_nvme_disks()
+                return
         if "children" in obj:
             for device in obj["children"]:
                 self.disks.append(
