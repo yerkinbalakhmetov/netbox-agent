@@ -1,4 +1,8 @@
-# Netbox agent [![Build Status](https://travis-ci.com/Solvik/netbox-agent.svg?branch=master)](https://travis-ci.com/Solvik/netbox-agent)
+# Netbox agent
+
+> This is a fork of [Solvik/netbox-agent](https://github.com/Solvik/netbox-agent) used in production on
+> H3C, HPE and Dell servers (Proxmox VE and Virtuozzo hosts), tested against NetBox 4.5.
+> See [Differences from upstream](#differences-from-upstream).
 
 This project aims to create hardware automatically into [Netbox](https://github.com/netbox-community/netbox) based on standard tools (dmidecode, lldpd, parsing /sys/, etc).
 
@@ -8,21 +12,22 @@ The goal is to generate an existing infrastructure on Netbox and have the abilit
 
 * Create virtual machines, servers, chassis and blade through standard tools (`dmidecode`)
 * Create physical, bonding and vlan network interfaces with IPs (IPv4 & IPv6)
-* Create IPMI interface if found
-* Create or get existing VLAN and associate it to interfaces
+* Create IPMI interface if found (also on BMCs that do not report a VLAN ID)
+* Create or get existing VLAN **of the device's site** and associate it to interfaces
 * Generic ability to guess datacenters and rack location through drivers (`cmd` and `file` and custom ones)
 * Update existing `Device` and `Interface`
 * Handle blade moving (new slot, new chassis)
 * Handle blade GPU expansions
 * Automatic cabling (server's interface to switch's interface) using lldp
-* Local inventory using `Inventory Item` for CPU, GPU, RAM, RAID cards, physical disks (behind raid cards)
+* Local inventory using `Inventory Item` for CPU, GPU, RAM, RAID cards, physical disks (behind raid cards, NVMe and plain SATA/SAS drives too)
+* Serial numbers come from the hardware itself, so a replaced part (disk, RAM, NIC, RAID card) gets its new serial in NetBox on the next run without any manual edit
 * PSUs creation and power consumption reporting (based on vendor's tools)
 * Associate hypervisor devices to the virtualization cluster
 * Associate virtual machines to the hypervisor device
 
 # Requirements
 
-- Netbox >= 3.7
+- Netbox >= 3.7 (tested with 4.5)
 - Python >= 3.8
 - [pynetbox](https://github.com/digitalocean/pynetbox/)
 - [python3-netaddr](https://github.com/netaddr/netaddr)
@@ -34,17 +39,44 @@ The goal is to generate an existing infrastructure on Netbox and have the abilit
 - ipmitool
 - lldpd
 - lshw
+- lsblk (util-linux)
 
 ## Inventory requirement
-- hpassacli
-- storcli
-- omreport
+
+The agent picks the RAID tool that matches the hardware, none of them is mandatory:
+
+| Tool | Controllers |
+|---|---|
+| `storcli` | Broadcom / LSI MegaRAID (driver `megaraid_sas`) |
+| `ssacli` | HPE Smart Array / Adaptec (drivers `hpsa`, `smartpqi`) |
+| `omreport` | Dell PERC |
+| `mvcli` | Marvell 88SE9230 (PCI `1b4b:9230`, e.g. H3C RAID-MARVELL-M.2) |
+| `nvme` (nvme-cli) | NVMe drives that `lshw` cannot describe |
+
+The tools are looked up in `PATH`. A controller without its tool is skipped with no error.
 
 # Installation
+
+Upstream release:
 
 ```
 # pip3 install netbox-agent
 ```
+
+This fork is not published on PyPI. Build it and install it from your own index, or straight from git:
+
+```
+# pip3 install git+https://github.com/yerkinbalakhmetov/netbox-agent.git@v1.2.14
+```
+
+Releases are tagged `vX.Y.Z`.
+
+## NetBox API token
+
+The token needs `view`, `add` and `change` on the objects the agent manages, and also **`delete`** on
+interfaces, inventory items and IP addresses: when a part or an interface disappears from the server
+(replaced disk, removed NIC, changed ignore rule) the agent removes the stale object. Without `delete`
+the run stops with `403 Forbidden` on the first such object.
 
 # Usage
 
@@ -105,6 +137,8 @@ network:
   ignore_ips: (127\.0\.0\..*)
   # enable auto-cabling by parsing LLDP answers
   lldp: true
+  # set this management IPv4 as the device's primary IP
+  # primary_ip: 10.0.0.10
 
 #
 # You can use these to change the Netbox roles.
@@ -208,6 +242,30 @@ So two servers with anycasted IPs, running update mode, would only trigger IP's 
 
 In order to handle this case, user need to set Netbox IP's mode to `Anycast` so that the agent will create another one if it's present on another server.
 
+# Differences from upstream
+
+* **VLANs are looked up and created on the device's site only.** Upstream searched by VID across all
+  sites and could attach the interface to a VLAN of another site. A missing VLAN is created as `VLAN <id>`
+  on the device's site, never globally.
+* **Disk discovery** works in this order, and every disk is reported once (deduplicated by serial):
+  1. drives behind a RAID controller, read with the controller's own tool (`storcli`, `ssacli`,
+     `omreport`, `mvcli`);
+  2. drives the OS sees directly (`lshw`, plus `lsblk` for NVMe), skipping virtual volumes and drives
+     already reported in step 1.
+
+  Drives that sit behind a RAID controller are linked to its inventory item as a parent.
+* **Marvell 88SE9230** (RAID-MARVELL-M.2): member drives are read with `mvcli`, so M.2 drives hidden
+  behind a RAID1 are reported with their real serials instead of the `MARVELL Raid VD` volume.
+  The card serial is not provided by `mvcli`; it is read from the BMC FRU record of the card's PCIe slot
+  (`dmidecode -t slot` to find the slot, `ipmitool fru` for the `Board Serial`).
+* **`storcli`** replies such as `No drive found!` / `No VD's have been configured.` (controller in HBA
+  mode) are treated as an empty list. Any other reply without data is an error, so a failing tool can
+  never cause the disks to be deleted from NetBox.
+* **NVMe drives** that `lshw` reports without model or serial are read with `lsblk`.
+* **IPMI**: BMCs that do not print `802.1q VLAN ID` (H3C HDM) are supported.
+* `--network.primary_ip` sets the primary IPv4 of the device explicitly.
+* Drive vendors `WUH` / `WUS` (WDC) and `VK` / `MK` (HPE) are recognised.
+
 # Hardware
 
 Tested on:
@@ -275,19 +333,21 @@ Tested on:
 
 * Nothing ATM, feel free to send me a dmidecode or make a PR!
 
+## H3C
+
+* UniServer R4950 G6 (HDM BMC; RAID-MARVELL-M.2 and MegaRAID 9540-8i in HBA mode, NVMe and SATA drives)
+
 # Known limitations
 
 * The project is only compatible with Linux.
 Since it uses `ethtool` and parses `/sys/` directory, it's not compatible with *BSD distributions.
-* Netbox `>=2.6.0,<=2.6.2` has a caching problem ; if the cache lifetime is too high, the script can get stale data after modification.
-We advise to set `CACHE_TIME` to `0`.
 
 # Developing
 
 If you want to run the agent while adding features or just for debugging purposes
 
 ```
-# git clone https://github.com/Solvik/netbox-agent.git
+# git clone https://github.com/yerkinbalakhmetov/netbox-agent.git
 # cd netbox-agent
 # python3 -m netbox_agent.cli --register
 ```
