@@ -38,7 +38,9 @@ class IPMI:
 
     def __init__(self):
         self.ret, self.output = subprocess.getstatusoutput("ipmitool lan print")
-        if self.ret != 0:
+        # ipmitool may exit non-zero when one optional parameter is missing
+        # but still print everything we need
+        if self.ret != 0 and "IP Address" not in self.output:
             logging.warning("IPMI command failed: {}".format(self.output))
 
     def parse(self):
@@ -59,9 +61,9 @@ class IPMI:
             ret["mac"] = _ipmi["MAC Address"]
             if ret["mac"]:
                 ret["mac"] = ret["mac"].upper()
-            ret["vlan"] = (
-                int(_ipmi["802.1q VLAN ID"]) if _ipmi["802.1q VLAN ID"] != "Disabled" else None
-            )
+            # Some BMCs (e.g. H3C HDM) do not print the VLAN line at all
+            vlan = _ipmi.get("802.1q VLAN ID", "Disabled")
+            ret["vlan"] = int(vlan) if vlan.isdigit() else None
             ip = _ipmi["IP Address"]
             netmask = _ipmi["Subnet Mask"]
         except KeyError as e:
