@@ -483,6 +483,29 @@ class Network(object):
                 return nic.mac_address
             return nic.name
 
+    def _release_device_ip(self, netbox_ip):
+        """
+        NetBox refuses to unassign an address that is the device's OOB or primary
+        IP. Clear that role first, it is set again for the current address at the
+        end of the run.
+        """
+        device = getattr(self, "device", None)
+        if device is None:
+            return
+        changed = False
+        for field in ("oob_ip", "primary_ip4", "primary_ip6"):
+            current = getattr(device, field, None)
+            if current is not None and getattr(current, "id", None) == netbox_ip.id:
+                logging.info(
+                    "{ip} is the device's {field}, clearing it before unassigning".format(
+                        ip=netbox_ip.address, field=field
+                    )
+                )
+                setattr(device, field, None)
+                changed = True
+        if changed:
+            device.save()
+
     def create_or_update_netbox_network_cards(self):
         if config.update_all is None or config.update_network is None:
             return None
@@ -522,6 +545,7 @@ class Network(object):
                             ip=netbox_ip.address, interface=netbox_ip.assigned_object
                         )
                     )
+                    self._release_device_ip(netbox_ip)
                     netbox_ip.assigned_object_type = None
                     netbox_ip.assigned_object_id = None
                     netbox_ip.save()
